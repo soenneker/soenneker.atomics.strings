@@ -7,6 +7,30 @@ namespace Soenneker.Atomics.Strings.Tests;
 public sealed class StringRegressionTests
 {
     [Test]
+    public async Task Span_state_is_only_materialized_once()
+    {
+        var value = new AtomicString();
+        string first = value.GetOrAdd("prefix-data".AsSpan(7), static slice => slice.ToString());
+        string cached = value.GetOrAdd("ignored".AsSpan(), static _ => throw new InvalidOperationException());
+        await Assert.That(first).IsEqualTo("data");
+        await Assert.That(cached).IsSameReferenceAs(first);
+    }
+
+    [Test]
+    public async Task Publication_distinguishes_null_empty_and_occupied_slots()
+    {
+        var value = new AtomicString();
+        await Assert.That(value.TrySet("")).IsTrue();
+        await Assert.That(value.TrySet("blocked")).IsFalse();
+        await Assert.That(value.TrySetIfNullOrEmpty("first")).IsTrue();
+        await Assert.That(value.TrySetIfNullOrEmpty("blocked")).IsFalse();
+        await Assert.That(value.Clear()).IsEqualTo("first");
+        await Assert.That(value.TrySetIfNullOrEmpty("second")).IsTrue();
+        await Assert.That(value.Value).IsEqualTo("second");
+        await Assert.That(() => value.TrySet(null!)).Throws<ArgumentNullException>();
+    }
+
+    [Test]
     public async ValueTask Clear_races_never_make_publication_return_null(CancellationToken cancellationToken)
     {
         var value = new AtomicString();

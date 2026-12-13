@@ -65,10 +65,9 @@ public sealed class AtomicString
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TrySet(string value)
     {
-        if (value is null)
-            throw new ArgumentNullException(nameof(value));
+        ArgumentNullException.ThrowIfNull(value);
 
-        return Interlocked.CompareExchange(ref _value, value, null) is null;
+        return Volatile.Read(ref _value) is null && Interlocked.CompareExchange(ref _value, value, null) is null;
     }
 
     /// <summary>
@@ -79,27 +78,20 @@ public sealed class AtomicString
     /// <returns>true if the requested update was applied; otherwise, false.</returns>
     public bool TrySetIfNullOrEmpty(string value)
     {
-        if (value is null)
-            throw new ArgumentNullException(nameof(value));
+        ArgumentNullException.ThrowIfNull(value);
 
-        while (true)
+        string? existing = Volatile.Read(ref _value);
+        while (string.IsNullOrEmpty(existing))
         {
-            string? existing = Volatile.Read(ref _value);
-
-            // If already a non-empty value, don't overwrite.
-            if (!string.IsNullOrEmpty(existing))
-                return false;
-
-            // If it's null, try publish
-            if (existing is null)
-                return Interlocked.CompareExchange(ref _value, value, null) is null;
-
-            // existing == "" (empty string): try swap "" -> value
-            if (ReferenceEquals(Interlocked.CompareExchange(ref _value, value, existing), existing))
+            string? observed = Interlocked.CompareExchange(ref _value, value, existing);
+            if (ReferenceEquals(observed, existing))
                 return true;
 
-            // else: raced, loop
+            // A racing writer can switch between null and empty. Both remain eligible.
+            existing = observed;
         }
+
+        return false;
     }
 
     /// <summary>
@@ -134,8 +126,7 @@ public sealed class AtomicString
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string GetOrAdd(Func<string> factory)
     {
-        if (factory is null)
-            throw new ArgumentNullException(nameof(factory));
+        ArgumentNullException.ThrowIfNull(factory);
 
         string? existing = Volatile.Read(ref _value);
         if (existing is not null)
@@ -148,12 +139,13 @@ public sealed class AtomicString
     /// Returns the current string or publishes a factory result using caller-supplied state, avoiding a capturing callback.
     /// Concurrent callers may invoke the factory more than once and receive the winner of the publication attempt.
     /// </summary>
-    /// <typeparam name="TState">The type of state supplied to the factory.</typeparam>
+    /// <typeparam name="TState">Factory state, which can be a stack-only type such as a span.</typeparam>
     /// <param name="state">State passed to the factory.</param>
     /// <param name="factory">Creates a non-null string when the value is absent.</param>
     /// <returns>The existing or published string.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string GetOrAdd<TState>(TState state, Func<TState, string> factory)
+        where TState : allows ref struct
     {
         ArgumentNullException.ThrowIfNull(factory);
         return Volatile.Read(ref _value) ?? GetOrAddSlow(state, factory);
@@ -161,6 +153,7 @@ public sealed class AtomicString
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private string GetOrAddSlow<TState>(TState state, Func<TState, string> factory)
+        where TState : allows ref struct
     {
         string? existing = Volatile.Read(ref _value);
         if (existing is not null)
